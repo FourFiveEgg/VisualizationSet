@@ -2393,9 +2393,10 @@
   }
 
   // 由「当前元素」面板的 label 序列还原真实路径（数组下标 label 形如 "[i]"，对象字段用键名）
-  function pathSegsFromLabels(labels) {
+  // root：从哪个容器开始解析（默认全局根；面板上下文是子树时传 navContext）
+  function pathSegsFromLabelsIn(root, labels) {
     const segs = [];
-    let cur = currentData;
+    let cur = root;
     for (let i = 0; i < labels.length; i++) {
       const L = String(labels[i]);
       if (Array.isArray(cur)) {
@@ -2411,6 +2412,7 @@
     }
     return segs;
   }
+  function pathSegsFromLabels(labels) { return pathSegsFromLabelsIn(currentData, labels); }
 
   // 三向联动（编辑器 -> 面板 + 画布）：双击 JSON 输入中的字段 / 值，
   // 下钻面板定位到该字段，画布选中并居中其所在节点框
@@ -2449,10 +2451,40 @@
   /* ---------- bottom navigator (4 columns: 数组元素 | 字段 | 最终值 | 缩略图) ---------- */
   let navContext = undefined;
   let navRootLabel = "根";
+  // 面板当前上下文在「全局 JSON」里的路径。默认是 []（根）；
+  // 从列表视图点「◎ 在下方逐级查看」进入子树时，这里记录该子树的真实路径，
+  // 否则面板里点元素只能按标签从全局根盲猜，嵌套上下文会解析失败 / 指错元素。
+  let navContextPath = [];
   let rootSel = null;        // selected entry in 数组元素 column
   let activePath = [];       // full path from root: [rootSel, ...deeper]
   let leafSel = null;        // currently selected leaf field (final value) within the active container; stays on same 字段 column
   let navHist = [], navHistIdx = -1, navApplying = false;   // 底部导航历史（前进 / 后退）
+
+  // 按引用在全局数据里找子树的路径（只用于「◎ 在下方逐级查看」这种拿不到路径的入口）
+  function findRefPath(root, target) {
+    if (root === target) return [];
+    if (!root || typeof root !== "object" || !target || typeof target !== "object") return null;
+    const stack = [{ v: root, p: [] }];
+    let seen = 0;
+    while (stack.length && seen < 200000) {
+      const cur = stack.pop(); seen++;
+      const v = cur.v;
+      if (Array.isArray(v)) {
+        for (let i = 0; i < v.length; i++) {
+          if (v[i] === target) return cur.p.concat(i);
+          if (v[i] && typeof v[i] === "object") stack.push({ v: v[i], p: cur.p.concat(i) });
+        }
+      } else {
+        const ks = Object.keys(v);
+        for (let k = 0; k < ks.length; k++) {
+          const key = ks[k];
+          if (v[key] === target) return cur.p.concat(key);
+          if (v[key] && typeof v[key] === "object") stack.push({ v: v[key], p: cur.p.concat(key) });
+        }
+      }
+    }
+    return null;
+  }
 
   function entriesOf(value) {
     if (Array.isArray(value)) {
@@ -2613,12 +2645,16 @@
       }
       rootSel = activePath.length ? activePath[0] : null;
       renderNav();
-      // 三向联动（面板 -> 编辑器 + 画布）：由 label 序列还原真实路径
+      // 三向联动（面板 -> 编辑器 + 画布）：从「面板上下文」解析出局部路径，再拼上上下文自身的全局路径。
+      // 面板上下文可能不是全局根（列表视图点「◎」会以子树为根），只从全局根猜会解析失败或指错元素。
       const labels = activePath.map(function (p) { return p.label; }).concat(leafSel ? [leafSel.label] : []);
-      const segs = pathSegsFromLabels(labels);
+      let segs = pathSegsFromLabelsIn(navContext, labels);
+      if (segs) segs = navContextPath.concat(segs);
+      else segs = pathSegsFromLabels(labels);      // 兜底：上下文路径缺失时仍按全局根解析
       if (segs) {
-        highlightInEditor(segs);
-        graphSelectBySegs(segs, true);
+        // 先切画布页码/选中，再做编辑器高亮：高亮链路（大文本定位）万一抛错，也不能拖着画布不跳
+        try { graphSelectBySegs(segs, true); } catch (e) {}
+        try { highlightInEditor(segs); } catch (e) {}
       }
     }
     function addCol(title, container, selectedLabel, k) {
@@ -2647,12 +2683,16 @@
     pushNavHistory();
   }
 
-  function openInNavigator(value, rootLabel) {
+  // path：可选，显式给出该子树在全局 JSON 里的路径；不传时按引用在 currentData 里查找
+  function openInNavigator(value, rootLabel, path) {
     // 换了一份数据（重新解析）时清空导航历史，避免持有旧对象引用
     if (value !== navContext) { navHist = []; navHistIdx = -1; }
     selPanelClosed = false;                 // 显式查看 -> 重新打开「当前元素」
     navContext = value;
     navRootLabel = rootLabel || "根";
+    if (Array.isArray(path)) navContextPath = path.slice();
+    else if (value === currentData) navContextPath = [];
+    else navContextPath = findRefPath(currentData, value) || [];
     rootSel = null;
     activePath = [];
     leafSel = null;
@@ -2666,6 +2706,7 @@
     selPanelClosed = false;                 // 选中节点/字段 -> 面板出现
     navContext = currentData;
     navRootLabel = "根";
+    navContextPath = [];
     rootSel = null;
     activePath = [];
     leafSel = null;
@@ -2809,7 +2850,13 @@
   function miniWorldParams() {
     const miniW = mapMini.clientWidth, miniH = mapMini.clientHeight;
     if (miniW <= 0 || miniH <= 0 || !docW || !docH) return null;
-    const padX = MARGIN, padY = MARGIN;
+    // 四周留白按文档尺寸的 22% 计（不再用固定 48 世界像素）：
+    // 1) 节点框整体缩小约 31%，缩略图里能看清结构又不至于糊成一片；
+    // 2) 内容四周留出可拖拽的边缘带 —— 视图高亮框拖到文档边界时也不会贴死缩略图边缘，
+    //    否则「一动就顶到边」很难继续平移。
+    const PAD_FRAC = 0.22;
+    const padX = Math.max(MARGIN, docW * PAD_FRAC);
+    const padY = Math.max(MARGIN, docH * PAD_FRAC);
     const minX = docMinX - padX, minY = docMinY - padY;
     const wW = docW + padX * 2, hH = docH + padY * 2;
     const cb = { minX: minX, minY: minY, maxX: minX + wW, maxY: minY + hH, w: wW, h: hH };
