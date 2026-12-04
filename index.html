@@ -167,6 +167,13 @@
   .gnode-val.more-click { cursor: pointer; }
   .gnode-key.more { fill: var(--g-idx); font-style: italic; font-weight: 400; }
   .gmore-hit { fill: transparent; cursor: pointer; }
+  /* 数组分页条：页码 + ‹ › 翻页 */
+  .gnode-page { font: 10.5px var(--ui-font); fill: var(--g-idx); user-select: none; pointer-events: none; }
+  .gnode-page-btn { font: 600 12px var(--ui-font); fill: var(--accent); user-select: none; pointer-events: none; }
+  /* 「全部 / 收起」按钮 */
+  .gnode-chip { fill: #eaf1fd; stroke: var(--accent); stroke-width: .7; pointer-events: none; }
+  .gnode-page-chip { font: 600 10.5px var(--ui-font); fill: var(--accent); user-select: none; pointer-events: none; }
+  .gpage-hit { fill: transparent; cursor: pointer; }
   .grow-div { stroke: var(--g-line); stroke-width: 1; }
   .grow-div.col { stroke: var(--g-line); }
   /* 竖表头列 / 根节点键列的浅底：强调「横表头 + 竖表头」的表格结构 */
@@ -178,6 +185,8 @@
   .gnode-row.clickable:hover { fill: var(--g-row-hover); fill-opacity: 1; }
   /* 当前选中的字段行 / 数组元素行：强调色底（与 hover 的中性色区分） */
   .gnode-row.hl-row { fill: rgba(47, 111, 235, .16); fill-opacity: 1; }
+  /* 选中深层字段时，其所属数组元素行的弱化高亮（辅助定位父元素所在页） */
+  .gnode-row.hl-parent-row { fill: rgba(47, 111, 235, .09); fill-opacity: 1; }
   /* 单元格级高亮覆盖层（对象行值单元格 / 数组行命中列），由 JS 按 Node 几何动态插入 */
   .cell-hl { fill: rgba(47, 111, 235, .16); pointer-events: none; }
   /* 根节点纵向表格的偶数行底色（对齐 table.jtable tbody tr:nth-child(even)） */
@@ -226,7 +235,7 @@
   /* 全文搜索：左侧编辑器里所有命中（黄）/ 当前命中（橙），与浏览器 Ctrl+F 观感一致 */
   .cm-search-hit { background: #fff2a8 !important; border-radius: 2px; box-shadow: 0 0 0 1px #f0d35a; }
   .cm-search-cur { background: #ffb84d !important; border-radius: 2px; box-shadow: 0 0 0 1px #e8890c; }
-  /* graph 视图里 SVG <text> 没有 background，用描边做荧光笔效果 */
+  /* graph 视图里 SVG 的 text 元素没有 background，用描边做荧光笔效果 */
   .search-hit-svg {
     fill: #8a4b00 !important; font-weight: 700 !important;
     paint-order: stroke fill; stroke: #ffe27a; stroke-width: 3px; stroke-linejoin: round;
@@ -456,7 +465,8 @@
   }
   .val-pre {
     flex: 1 1 auto; overflow: auto; font-family: var(--code-font); font-size: var(--tree-font);
-    white-space: pre; background: #fafbfc; border: 1px solid var(--border); border-radius: 6px;
+    white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all;
+    background: #fafbfc; border: 1px solid var(--border); border-radius: 6px;
     padding: 8px; margin: 7px 0; color: var(--text);
   }
 
@@ -1193,12 +1203,23 @@
   // 数组节点「字段列全部展开」状态：key = JSON path 字符串（"channels"、"a.items"、"0" 之类），
   // 节点重建（drawGraph）后 buildArray 用它判断是否绕过 T_COL_CAP 截断。
   const expandedArrCols = new Set();
+  // 数组节点「当前页」状态：key = 数组节点 pathKey，value = 0 基页号。
+  // 元素超过 T_ROW_CAP 时分页展示；按路径选中元素时会自动切到包含该元素的页。
+  const arrPages = new Map();
+  // 数组节点「增量展开」状态：key = 数组节点 pathKey，value = 在当前页基础上额外多显示的行数。
+  // 由分页条上的「＋200」按钮每次累加一页；翻页 / 新数据时归零。
+  const arrGrow = new Map();
+  // 数组节点「全部展开」状态：key = 数组节点 pathKey。加入后该数组一次展示当前层级的全部元素
+  // （不分页），由分页条上的「全部 / 收起」按钮切换。
+  const arrExpandAll = new Set();
   const GN_W = 200, V_GAP = 30, MARGIN = 48, LEVEL_GAP = 92;
   // 节点统一成「表格框」：不再有独立标题栏 / 元素名，表头方向按数据结构区分 ——
   //   对象（含根节点）：表头「竖向」（左列 = 字段名，右列 = 值，每字段一行）
   //   数组            ：表头「横向」（顶行 = 字段名，左列 = 元素下标 [i]）
   // 数组合并框：横表头 = 字段名，竖表头 = 元素下标 [i]，其余为单元格
-  const T_HEAD_H = 24, T_ROW_H = 24, T_PAD_X = 8, T_MIN_COL = 52, T_MAX_COL = 180, T_ROW_CAP = 40, T_COL_CAP = 10;
+  const T_HEAD_H = 24, T_ROW_H = 24, T_PAD_X = 8, T_MIN_COL = 52, T_MAX_COL = 180, T_ROW_CAP = 200, T_COL_CAP = 10;
+  // 带分页条的数组框最小宽度：保证 [区间 页码] + ‹ › + 全部/收起 控件排得下
+  const T_PAGER_MIN_W = 268;
   // 对象框（含根节点）：字段竖向排列（每字段一行 key | value），标题栏高 / 行高 / 键列宽
   const G_HEAD_H = 26, G_ROW_H = 22, G_KEY_W = 80;
   const G_KEY_MIN = 52, G_KEY_MAX = 150, G_VAL_MIN = 108, G_VAL_MAX = 260;
@@ -1248,14 +1269,26 @@
     function applyArrayCols(node) {
       const arr = node._arr;
       const path = node.path;
-      const total = arr.length, shown = Math.min(total, T_ROW_CAP);
+      const total = arr.length;
+      // 「全部展开」：一次性展示当前数组的全部元素，临时不分页（可点分页条「收起」还原）
+      const expandAll = arrExpandAll.has(node._pathKey);
+      const pages = expandAll ? 1 : Math.max(1, Math.ceil(total / T_ROW_CAP));
+      const page = expandAll ? 0 : Math.min(Math.max(0, arrPages.get(node._pathKey) || 0), pages - 1);
+      // 「＋N」增量展开：在当前页窗口之后再追加显示的行数（翻页时归零）
+      const grow = expandAll ? 0 : Math.max(0, arrGrow.get(node._pathKey) || 0);
+      const start = expandAll ? 0 : page * T_ROW_CAP;
+      const end = expandAll ? total : Math.min(total, start + T_ROW_CAP + grow);
+      node.page = { page: page, pages: pages, start: start, end: end, total: total, expandAll: expandAll, grow: grow };
+      // 元素超过一页时始终保留分页条（展开状态下它是「收起」入口）
+      node.hasPager = total > T_ROW_CAP;
       let objCnt = 0;
-      for (let i = 0; i < shown; i++) if (typeOf(arr[i]) === "object") objCnt++;
+      for (let i = start; i < end; i++) if (typeOf(arr[i]) === "object") objCnt++;
+      const shown = end - start;
       const asTable = shown > 0 && objCnt === shown;
       let cols = [], hiddenCols = 0;
       if (asTable) {
         const allKeys = [], seen = {};
-        for (let i = 0; i < shown; i++) {
+        for (let i = start; i < end; i++) {
           Object.keys(arr[i]).forEach(function (k) {
             if (!seen[k]) { seen[k] = 1; allKeys.push(k); }
           });
@@ -1270,7 +1303,7 @@
       node.cols = cols;
       node.hiddenCols = hiddenCols;
       node.rows = [];
-      for (let i = 0; i < shown; i++) {
+      for (let i = start; i < end; i++) {
         const row = { label: "[" + i + "]", path: path.concat(i), cells: [] };
         if (asTable) cols.forEach(function (k) {
           if (k === "…") row.cells.push({ text: "+" + hiddenCols, cls: "more more-click", id: node.id });
@@ -1279,24 +1312,23 @@
         else row.cells.push(cellOf(arr[i]));
         node.rows.push(row);
       }
-      if (total > T_ROW_CAP) node.rows.push({ label: "", path: null, cells: [{ text: "另 " + (total - T_ROW_CAP) + " 项", cls: "more" }] });
       if (node.rows.length === 0) node.rows.push({ label: "", path: null, cells: [{ text: "(空数组)", cls: "more" }] });
-      // 单元格里的对象 / 数组：各建子框，从所在元素行的右侧连出
+      // 单元格里的对象 / 数组：各建子框，从所在元素行的右侧连出（fromRow 用当前页内的相对行号）
       if (asTable) {
-        for (let i = 0; i < shown && graphNodes.length < CAP; i++) {
+        for (let i = start; i < end && graphNodes.length < CAP; i++) {
           cols.forEach(function (k) {
             if (graphNodes.length >= CAP) return;
             const v = arr[i][k], vt = typeOf(v);
             if (vt === "array") {
               const c = buildArray(v, k, path.concat(i, k));
-              addEdge(node, c, k, i);
+              addEdge(node, c, k, i - start);
               node.children.push(c);
             } else if (vt === "object") {
               const c = makeNode(k, "object");
               c.value = v; c.path = path.concat(i, k);
               c.childCount = Object.keys(v).length;
               fillObject(c, v, path.concat(i, k));
-              addEdge(node, c, k, i);
+              addEdge(node, c, k, i - start);
               node.children.push(c);
             }
           });
@@ -1405,10 +1437,15 @@
       n.colAlignEnd.push(any && allNum);
     }
     n.labelW = Math.min(lw, 64);
+    // 带分页条时保证最小宽度（放得下 ‹ 区间 ‹ 全部），不足的宽度并给最后一列，避免右侧留空地
+    if (n.hasPager && colW.length) {
+      const gap = T_PAGER_MIN_W - (n.labelW + colW.reduce(function (a, b) { return a + b; }, 0));
+      if (gap > 0) colW[colW.length - 1] += gap;
+    }
     n.colW = colW;
     n.hasHead = hasHead;
     n.w = n.labelW + colW.reduce(function (a, b) { return a + b; }, 0);
-    n.h = (hasHead ? T_HEAD_H : 0) + n.rows.length * T_ROW_H;
+    n.h = (hasHead ? T_HEAD_H : 0) + n.rows.length * T_ROW_H + (n.hasPager ? T_ROW_H : 0);
   }
   // 对象框（含根节点）的尺寸：左「竖表头」列宽（按字段名自适应）+ 右值列宽（按值文本自适应）
   // 仅根节点多一条顶部标题栏；其余对象框没有标题栏，竖表头直接从框顶开始
@@ -1484,6 +1521,11 @@
     if (hasHead) s += headBand(x, y, w, hh);
     const bodyTop = y + hh;
     const bodyBot = bodyTop + n.rows.length * T_ROW_H;
+    // 先铺斑马纹（只铺数据列），再画网格线 —— 否则奇数列的竖向分隔线会被斑马纹底色盖掉
+    n.rows.forEach(function (r, i) {
+      const ry = bodyTop + i * T_ROW_H;
+      if (i % 2 === 1) s += '<rect class="gnode-zebra" x="' + (x + lw) + '" y="' + ry + '" width="' + (w - lw - 1) + '" height="' + T_ROW_H + '"/>';
+    });
     // 竖表头与数据列之间的分隔线
     s += '<line class="grow-div col" x1="' + (x + lw) + '" y1="' + y + '" x2="' + (x + lw) + '" y2="' + bodyBot + '"/>';
     // 各数据列的竖向网格
@@ -1493,13 +1535,12 @@
       s += '<line class="grow-div col" x1="' + gx + '" y1="' + bodyTop + '" x2="' + gx + '" y2="' + bodyBot + '"/>';
     }
     if (hasHead) s += '<line class="grow-div" x1="' + x + '" y1="' + bodyTop + '" x2="' + (x + w) + '" y2="' + bodyTop + '"/>';
-    // 竖表头列浅底（元素下标列），斑马纹只铺数据列；内缩 1px 不与外框贴边
+    // 竖表头列浅底（元素下标列）；内缩 1px 不与外框贴边
     const sideFlushTop = (bodyTop <= y + 0.5);
     const sideH = n.rows.length * T_ROW_H - (sideFlushTop ? 1 : 0) - (bodyBot >= y + n.h - 0.5 ? 1 : 0);
     s += '<rect class="gnode-side" x="' + (x + 1) + '" y="' + (bodyTop + (sideFlushTop ? 1 : 0)) + '" width="' + Math.max(0, lw - 1) + '" height="' + sideH + '"/>';
     n.rows.forEach(function (r, i) {
       const ry = bodyTop + i * T_ROW_H;
-      if (i % 2 === 1) s += '<rect class="gnode-zebra" x="' + (x + lw) + '" y="' + ry + '" width="' + (w - lw - 1) + '" height="' + T_ROW_H + '"/>';
       if (i > 0) s += '<line class="grow-div" x1="' + x + '" y1="' + ry + '" x2="' + (x + w) + '" y2="' + ry + '"/>';
       // 行命中层先画（在文字下方），悬停高亮才不会盖住内容
       if (r.path) s += '<rect class="gnode-row clickable" data-path="' + esc(JSON.stringify(r.path)) + '" x="' + x + '" y="' + ry + '" width="' + w + '" height="' + T_ROW_H + '"/>';
@@ -1518,6 +1559,47 @@
         cxp += cwid;
       });
     });
+    // 数组分页条：元素超过一页时，底部一行显示区间 / 页码、‹ › 翻页、＋200 增量展开与「全部 / 收起」
+    if (n.hasPager) {
+      const py = bodyBot, ty = py + T_ROW_H / 2 + 4;
+      const pg = n.page;
+      s += '<line class="grow-div" x1="' + x + '" y1="' + py + '" x2="' + (x + w) + '" y2="' + py + '"/>';
+      // 右侧控件自右向左排：全部/收起 → ＋200 → ›
+      const chipAllW = 38, chipGrowW = 46;
+      const allX = x + w - chipAllW - 4;
+      const showGrow = !pg.expandAll && pg.end < pg.total;
+      const growX = allX - chipGrowW - 4;
+      const nextAnchorX = (showGrow ? growX : allX) - 4;
+      // 信息文本：展开全部时显示总数，否则显示「页码 [当前区间]」
+      const info = pg.expandAll
+        ? ("共 " + pg.total + " 项")
+        : ((pg.page + 1) + "/" + pg.pages + "  [" + (pg.start + 1) + "-" + pg.end + "]");
+      s += '<text class="gnode-page" x="' + (x + 26) + '" y="' + ty + '">' + esc(info) + '</text>';
+      // ‹ › 翻页（「全部展开」状态下不分页，不显示）
+      if (!pg.expandAll) {
+        const navW = 22;
+        if (pg.page > 0) {
+          s += '<text class="gnode-page-btn" x="' + (x + 2 + navW / 2) + '" y="' + ty + '" text-anchor="middle">‹</text>';
+          s += '<rect class="gpage-hit" data-nav="prev" data-id="' + esc(n.id) + '" x="' + (x + 2) + '" y="' + py + '" width="' + navW + '" height="' + T_ROW_H + '"/>';
+        }
+        if (pg.page < pg.pages - 1 || showGrow) {
+          const nx = nextAnchorX - navW;
+          s += '<text class="gnode-page-btn" x="' + (nx + navW / 2) + '" y="' + ty + '" text-anchor="middle">›</text>';
+          s += '<rect class="gpage-hit" data-nav="next" data-id="' + esc(n.id) + '" x="' + nx + '" y="' + py + '" width="' + navW + '" height="' + T_ROW_H + '"/>';
+        }
+      }
+      // 「＋200」：当前页窗口再追加 200 行（剩余不足 200 时显示实际可追加行数）
+      if (showGrow) {
+        const addN = Math.min(T_ROW_CAP, pg.total - pg.end);
+        s += '<rect class="gnode-chip" x="' + growX + '" y="' + (py + 4) + '" width="' + chipGrowW + '" height="' + (T_ROW_H - 8) + '" rx="9"/>';
+        s += '<text class="gnode-page-chip" x="' + (growX + chipGrowW / 2) + '" y="' + ty + '" text-anchor="middle">＋' + addN + '</text>';
+        s += '<rect class="gpage-hit" data-nav="grow" data-id="' + esc(n.id) + '" x="' + growX + '" y="' + py + '" width="' + chipGrowW + '" height="' + T_ROW_H + '"/>';
+      }
+      // 「全部 / 收起」按钮：一次展开当前层级的全部元素 / 收回分页
+      s += '<rect class="gnode-chip" x="' + allX + '" y="' + (py + 4) + '" width="' + chipAllW + '" height="' + (T_ROW_H - 8) + '" rx="9"/>';
+      s += '<text class="gnode-page-chip" x="' + (allX + chipAllW / 2) + '" y="' + ty + '" text-anchor="middle">' + (pg.expandAll ? "收起" : "全部") + '</text>';
+      s += '<rect class="gpage-hit" data-nav="expand" data-id="' + esc(n.id) + '" x="' + allX + '" y="' + py + '" width="' + chipAllW + '" height="' + T_ROW_H + '"/>';
+    }
     if (hasHead) {
       let hxp = x + lw;
       const hy = y + hh / 2 + 4;
@@ -1722,6 +1804,7 @@
   function applyGraphRowHighlight() {
     if (!graphSvg) return;
     graphSvg.querySelectorAll(".gnode-row.hl-row").forEach(function (r) { r.classList.remove("hl-row"); });
+    graphSvg.querySelectorAll(".gnode-row.hl-parent-row").forEach(function (r) { r.classList.remove("hl-parent-row"); });
     graphSvg.querySelectorAll("rect.cell-hl").forEach(function (r) { r.remove(); });
     if (!graphRowSel) return;
     const gNode = graphSvg.querySelector('.gnode[data-id="' + graphRowSel.id + '"]');
@@ -1765,6 +1848,26 @@
     } else {
       row.classList.add("hl-row");
     }
+    // 深层选中时，把路径上所有祖先数组元素行弱高亮，便于一眼看到元素落在哪一页
+    // （d 从 0 起：根数组的 path 为 []，第一级元素对应 d=0）
+    const selPath = graphRowSel.path;
+    if (Array.isArray(selPath)) {
+      for (let d = 0; d < selPath.length; d++) {
+        const elemPath = selPath.slice(0, d + 1);
+        graphNodes.forEach(function (an) {
+          if (an.kind !== "array" || (an.path || []).length !== d) return;
+          if (!an.path.every(function (v, i) { return String(v) === String(elemPath[i]); })) return;
+          const ag = graphSvg.querySelector('.gnode[data-id="' + an.id + '"]');
+          if (!ag) return;
+          ag.querySelectorAll(".gnode-row[data-path]").forEach(function (rr) {
+            try {
+              const pp = JSON.parse(rr.getAttribute("data-path"));
+              if (pp.length === elemPath.length && pp.every(function (v, i) { return String(v) === String(elemPath[i]); })) rr.classList.add("hl-parent-row");
+            } catch (e) {}
+          });
+        });
+      }
+    }
   }
   /* 选中节点的上下游连线高亮（仅切换 class，不重排画布）：
      给 svg 挂 has-sel，并将 e.to === 选中 的边标 .up（上游）、e.from === 选中 的边标 .down（下游）。
@@ -1794,28 +1897,115 @@
     return null;
   }
   // 把节点平移到画布视口中央（编辑器 / 下钻面板触发联动时用；画布点击不调用，节点本就在视野里）
-  function centerOnNode(node) {
+  // focusY：可选，指定纵向锚点（数组/对象框内某一行）—— 大表格一页 200 行高达数千像素，
+  // 只居中整框的话目标行往往落在视口外，看起来像「没跳过去」。
+  function centerOnNode(node, focusY) {
     if (!node || !graphRootG) return;
-    const cx = node.x + (node.userDX || 0) + node.w / 2;
-    const cy = node.y + (node.userDY || 0) + node.h / 2;
+    const cx = node.x + node.w / 2;
+    const cy = (focusY != null) ? focusY : (node.y + node.h / 2);
     const cw = graphView.clientWidth, ch = graphView.clientHeight;
     if (!cw || !ch) return;
     panX = cw / 2 - cx * graphScale;
     panY = ch / 2 - cy * graphScale;
     applyGraphTransform();
   }
+  // 行路径 -> 该行在当前页内的纵向中心；行不在当前页（已被分页切掉）或匹配不到时返回 null
+  function rowCenterY(node, rowPath) {
+    if (!node || !Array.isArray(rowPath) || !rowPath.length) return null;
+    const isArr = node.kind === "array";
+    const rows = isArr ? (node.rows || []) : (node.attrs || []);
+    if (!rows.length) return null;
+    const want = rowPath[rowPath.length - 1];
+    let i = -1;
+    if (isArr) {
+      i = rows.findIndex(function (r) {
+        return r.path && r.path.length === rowPath.length
+          && r.path.every(function (v, k) { return String(v) === String(rowPath[k]); });
+      });
+    } else {
+      i = rows.findIndex(function (a) { return String(a.k) === String(want); });
+    }
+    if (i < 0) return null;
+    const top = node.y + (isArr ? (node.hasHead ? T_HEAD_H : 0) : (isRootNode(node) ? G_HEAD_H : 0));
+    const rh = isArr ? T_ROW_H : G_ROW_H;
+    return top + i * rh + rh / 2;
+  }
+  // 路径上的数组如果元素太多被分页，自动切到包含目标元素的页（嵌套数组逐层处理）；
+  // 返回是否发生翻页 —— 调用方需重建并绘制画布后再定位。
+  function syncArrayPagesForPath(segs) {
+    if (!Array.isArray(segs) || !graphRoot) return false;
+    let changedAny = false;
+    for (let pass = 0; pass < 8; pass++) {
+      let changed = false;
+      // 遍历所有数组节点：只要 segs 紧跟在节点路径之后的那一段是合法的元素下标，就翻到该元素所在页。
+      // 用「路径前缀 + 下一段下标」匹配，而不是要求 segs.slice(0,d) 恰好等于节点路径 ——
+      // 这样根数组（path 为 []，即第一级元素）也能命中，不再漏跳。
+      graphNodes.slice().forEach(function (node) {
+        if (node.kind !== "array" || !node._arr) return;
+        if (arrExpandAll.has(node._pathKey)) return;   // 已全部展开，无需翻页
+        const np = node.path || [];
+        if (segs.length <= np.length) return;
+        for (let i = 0; i < np.length; i++) if (String(segs[i]) !== String(np[i])) return;
+        const idx = Number(segs[np.length]);
+        if (!isFinite(idx) || idx < 0 || idx >= node._arr.length) return;
+        // 判定基准是「当前实际渲染窗口」而不是页码：增量展开（＋200）后窗口可能横跨多页，
+        // 目标元素已在窗口内就不该再跳页，否则会把刚展开的行又切走。
+        const cur = arrPages.get(node._pathKey) || 0;
+        const winStart = cur * T_ROW_CAP;
+        const winEnd = winStart + T_ROW_CAP + (arrGrow.get(node._pathKey) || 0);
+        if (idx >= winStart && idx < winEnd) return;
+        arrPages.set(node._pathKey, Math.floor(idx / T_ROW_CAP));
+        arrGrow.set(node._pathKey, 0);
+        changed = true;
+      });
+      if (!changed) break;
+      changedAny = true;
+      buildGraph(currentData);   // 翻页后子框（含嵌套数组）才会被建出来
+    }
+    return changedAny;
+  }
+  // 同路径下可能同时存在对象节点与数组节点（根为数组时两者的 path 都是 []）：
+  // 找「路径为 pfx 的数组节点」，供元素行 / 单元格选中时优先命中数组框
+  function findArrayNodeAtPath(pfx) {
+    if (!Array.isArray(pfx)) return null;
+    for (let i = 0; i < graphNodes.length; i++) {
+      const n = graphNodes[i];
+      if (n.kind !== "array" || !n.path || n.path.length !== pfx.length) continue;
+      let same = true;
+      for (let j = 0; j < pfx.length; j++) if (String(n.path[j]) !== String(pfx[j])) { same = false; break; }
+      if (same) return n;
+    }
+    return null;
+  }
   // 选中 segs 对应节点（叶子字段 -> 其所在容器节点），可选居中；被折叠隐藏的节点不处理
   function graphSelectBySegs(segs, center) {
     if (!graphMode || !graphRoot) return false;
+    // 选中深层字段 / 元素时，自动翻到包含该父元素的数组页
+    if (syncArrayPagesForPath(segs)) drawGraph();
     // 从完整路径逐级回退找最近的祖先节点（数组元素行没有独立节点框，需要回退到数组框）
     let target = findGraphNodeByPath(segs);
     let depth = segs ? segs.length : 0;
     while (!target && depth > 0) {
       depth--;
       target = findGraphNodeByPath(segs.slice(0, depth));
+      // 下一段是该路径下的元素下标，且同路径上存在数组节点 → 用数组节点（根数组第一级元素的场景）
+      if (target && target.kind !== "array" && /^\d+$/.test(String(segs[depth]))) {
+        const alt = findArrayNodeAtPath(segs.slice(0, depth));
+        if (alt) target = alt;
+      }
     }
     if (!target) return false;
-    if (graphSvg && !graphSvg.querySelector('.gnode[data-id="' + target.id + '"]')) return false;
+    // 目标框不在画布上 = 它所在的字段行被「–」收起了：自动展开祖先各层，再重绘定位，
+    // 否则翻页做了、选中也设了，用户却什么都看不到（表现为「没跳过去」）。
+    if (graphSvg && !graphSvg.querySelector('.gnode[data-id="' + target.id + '"]')) {
+      let opened = false, cur = target;
+      while (cur && cur.parentEdge) {
+        if (collapsed.has(cur.parentEdge.key)) { collapsed.delete(cur.parentEdge.key); opened = true; }
+        cur = cur.parentEdge.from;
+      }
+      if (!opened) return false;
+      drawGraph();
+    }
     graphSelectedId = target.id;
     selectGNodeById(target.id);
     // 单元格级高亮：segs 比节点路径更深时，按末端语义细分
@@ -1827,11 +2017,11 @@
         if (ci >= 0) graphRowSel = { id: target.id, path: segs.slice(0, segs.length - 1), col: ci };
         else graphRowSel = { id: target.id, path: segs.slice() };
       } else {
-        graphRowSel = { id: target.id, key: String(segs[segs.length - 1]) };
+        graphRowSel = { id: target.id, key: String(segs[segs.length - 1]), path: segs.slice() };
       }
     } else graphRowSel = null;
     applyGraphRowHighlight();
-    if (center) centerOnNode(target);
+    if (center) centerOnNode(target, rowCenterY(target, graphRowSel && graphRowSel.path));
     applyGraphSelHighlight();
     refreshMinimap();
     return true;
@@ -1925,7 +2115,7 @@
         }
       } else {
         fpath = node.path.concat(d.startKey);
-        graphRowSel = { id: node.id, key: String(d.startKey) };
+        graphRowSel = { id: node.id, key: String(d.startKey), path: fpath.slice() };
       }
       highlightInEditor(fpath);
       navigateToRootPath(fpath);
@@ -1941,6 +2131,19 @@
   graphView.addEventListener("pointerup", endNodeDrag);
   graphView.addEventListener("pointercancel", endNodeDrag);
 
+  // 分页 / 字段展开导致整图重建时，按 path 找回当前选中节点（节点 id 每次重建都会变）
+  function rebuildGraphKeepSelection() {
+    const selNode = graphSelectedId ? graphNodes.find(function (n) { return n.id === graphSelectedId; }) : null;
+    const selPath = selNode && selNode.path ? selNode.path.slice() : null;
+    buildGraph(currentData);
+    graphSelectedId = null;
+    if (selPath) {
+      const again = findGraphNodeByPath(selPath);
+      if (again) graphSelectedId = again.id;
+    }
+    graphRowSel = null;
+    drawGraph();
+  }
   /* ---------- graph node interactions: 折叠开关 + 拖拽起点（每次重绘重新绑定） ---------- */
   function bindGraphNodeEvents() {
     if (!graphSvg) return;
@@ -1969,6 +2172,37 @@
         // 完整重建：buildGraph 会按当前 expandedArrCols 决定 cols/rows，重新生成所有 nodes
         buildGraph(currentData);
         drawGraph();
+      });
+    });
+    // 数组分页条 ‹ ›：切换该数组节点所在页（整图重建后保留选中节点）
+    graphSvg.querySelectorAll(".gpage-hit").forEach(function (r) {
+      r.addEventListener("pointerdown", function (e) {
+        e.stopPropagation();
+        e.preventDefault();
+        const node = graphNodes.find(function (n) { return n.id === r.getAttribute("data-id"); });
+        // 注意：根数组的 _pathKey 是空串（path 为 []），不能用 falsy 判断，否则根数组的分页控件全部失效
+        if (!node || node._pathKey === undefined || !node.page) return;
+        const nav = r.getAttribute("data-nav");
+        // 「全部 / 收起」：一次展开当前层级全部元素，或收回分页
+        if (nav === "expand") {
+          if (arrExpandAll.has(node._pathKey)) arrExpandAll.delete(node._pathKey);
+          else { arrExpandAll.add(node._pathKey); arrGrow.set(node._pathKey, 0); }
+          rebuildGraphKeepSelection();
+          return;
+        }
+        // 「＋N」：当前页窗口再追加一页行数（增量展开，不跳页）
+        if (nav === "grow") {
+          const add = Math.min(T_ROW_CAP, node.page.total - node.page.end);
+          if (add <= 0) return;
+          arrGrow.set(node._pathKey, (arrGrow.get(node._pathKey) || 0) + add);
+          rebuildGraphKeepSelection();
+          return;
+        }
+        const np = node.page.page + (nav === "next" ? 1 : -1);
+        if (np < 0 || np >= node.page.pages) return;
+        arrPages.set(node._pathKey, np);
+        arrGrow.set(node._pathKey, 0);   // 翻页后增量展开归零，窗口回到一页
+        rebuildGraphKeepSelection();
       });
     });
     // 节点框：左键按下即记为拖拽起点（是否真移动由 move 阈值判定；未移动则视为点击）
@@ -2515,6 +2749,7 @@
     }
 
     currentData = data;
+    arrPages.clear(); arrGrow.clear(); arrExpandAll.clear();   // 新数据：数组分页 / 增量 / 全部展开状态重置（仅数据变化时，切视图不清）
     setBadge(leftBadge, "解析成功", "ok");
     setBadge(rightBadge, typeName(data), "ok");
     renderMain(data);
@@ -2933,6 +3168,8 @@
     const segs = findJsonPathAtOffset(editor.getValue(), hit.from);
     if (graphMode) {
       if (!segs || !graphRoot) return;
+      // 命中的元素若不在当前页，先把数组翻到包含它的页，再居中
+      if (syncArrayPagesForPath(segs)) drawGraph();
       let node = findGraphNodeByPath(segs);
       let depth = segs.length;
       while (!node && depth > 0) { depth--; node = findGraphNodeByPath(segs.slice(0, depth)); }
@@ -3433,60 +3670,196 @@
   function compressSQL(raw, source) {
     return extractSQLStatements(raw, source).map(compressOne).join("; ");
   }
-  function formatOne(stmt) {
-    let s = stmt;
-    // 保护字符串/注释里的内容，避免关键字替换破坏它们
-    const protectedChunks = [];
-    function protect(re) {
-      s = s.replace(re, function (m) {
-        protectedChunks.push(m);
-        return "__P" + (protectedChunks.length - 1) + "__";
-      });
-    }
-    protect(/'([^'\\\\]*(?:\\\\.[^'\\\\]*)*)'/g);
-    protect(/"([^"\\\\]*(?:\\\\.[^"\\\\]*)*)"/g);
-    protect(/--[^\n]*/g);
-    protect(/\/\*[\s\S]*?\*\//g);
-    protect(/`[^`]*`/g);
-
-    // 规范化空白
-    s = s.replace(/\s+/g, " ").trim();
-
-    // 在主要子句前换行（长的先匹配）
-    const breaks = [
-      "SELECT", "FROM", "WHERE", "ORDER BY", "GROUP BY", "HAVING",
-      "LEFT JOIN", "RIGHT JOIN", "INNER JOIN", "OUTER JOIN", "FULL JOIN", "JOIN",
-      "UNION ALL", "UNION", "INSERT INTO", "INSERT", "INTO", "VALUES",
-      "UPDATE", "SET", "DELETE FROM", "DELETE", "LIMIT", "OFFSET"
-    ];
-    breaks.sort(function (a, b) { return b.length - a.length; });
-    breaks.forEach(function (kw) {
-      const re = new RegExp("\\b" + kw.replace(/ /g, "\\s+") + "\\b", "gi");
-      s = s.replace(re, "\n" + kw.toUpperCase());
-    });
-
-    // SELECT / FROM 列表里的逗号后换行（简单启发式）
-    s = s.replace(/, ([a-zA-Z0-9_`\*]+)/g, ",\n__CONT__$1");
-
-    // 还原受保护内容
-    s = s.replace(/__P(\d+)__/g, function (_, i) { return protectedChunks[+i]; });
-
-    // 按括号深度缩进；逗号续行多缩进两级
-    const lines = s.split("\n");
+  /* ---- DataGrip 风格格式化 ----
+     - 关键字 / 内置类型大写，标识符与函数名保持原样
+     - 主子句（SELECT / FROM / WHERE / JOIN / …）各自换行，4 空格缩进
+     - 顶层 AND / OR 换行并对齐缩进，逗号一律置行尾
+     - 基于词法切分，字符串 / 注释 / 反引号标识符内的关键字不受影响
+  */
+  const SQL_KW = (function () {
+    const list = ("SELECT DISTINCT DISTINCTROW ALL FROM WHERE HAVING GROUP BY ORDER BY ASC DESC LIMIT OFFSET " +
+      "LEFT RIGHT INNER OUTER FULL CROSS NATURAL JOIN ON USING UNION INTERSECT EXCEPT " +
+      "INSERT INTO VALUES VALUE UPDATE SET DELETE CREATE ALTER DROP TRUNCATE TABLE VIEW INDEX " +
+      "WITH RECURSIVE AS CASE WHEN THEN ELSE END NULL IS NOT AND OR IN EXISTS LIKE RLIKE REGEXP BETWEEN " +
+      "DUPLICATE KEY IGNORE REPLACE DEFAULT PRIMARY FOREIGN REFERENCES CONSTRAINT UNIQUE CHECK COMMENT " +
+      "IF LOOP WHILE DO BEGIN DECLARE RETURN CALL PROCEDURE FUNCTION GRANT REVOKE COMMIT ROLLBACK " +
+      "START TRANSACTION FOR LOCK SHARE MODE OVER PARTITION ROWS RANGE UNBOUNDED PRECEDING FOLLOWING " +
+      "CURRENT ROW CAST CONVERT EXTRACT INTERVAL TRUE FALSE TOP CONNECT PRIOR PIVOT UNPIVOT").split(/\s+/);
+    const m = Object.create(null);
+    list.forEach(function (w) { m[w] = 1; });
+    return m;
+  })();
+  const SQL_TYPE_KW = (function () {
+    const list = ("INT INTEGER TINYINT SMALLINT MEDIUMINT BIGINT DECIMAL NUMERIC FLOAT DOUBLE REAL BIT BOOL BOOLEAN " +
+      "CHAR VARCHAR TEXT LONGTEXT MEDIUMTEXT TINYTEXT BLOB LONGBLOB MEDIUMBLOB TINYBLOB DATE DATETIME TIMESTAMP " +
+      "TIME YEAR JSON ENUM BINARY VARBINARY").split(/\s+/);
+    const m = Object.create(null);
+    list.forEach(function (w) { m[w] = 1; });
+    return m;
+  })();
+  // 这些关键字后面跟括号时要留空格（IN (…) / VALUES (…)），其余视为函数调用贴合左括号
+  const SQL_PAREN_SPACE = (function () {
+    const m = Object.create(null);
+    "IN VALUES EXISTS NOT AND OR ON WHERE HAVING SELECT FROM BY AS WHEN THEN ELSE RETURN".split(/\s+/)
+      .forEach(function (w) { m[w] = 1; });
+    return m;
+  })();
+  const SQL_MULTI_KW = [
+    ["GROUP", "BY"], ["ORDER", "BY"], ["UNION", "ALL"], ["INSERT", "INTO"], ["DELETE", "FROM"],
+    ["LEFT", "JOIN"], ["RIGHT", "JOIN"], ["INNER", "JOIN"], ["OUTER", "JOIN"],
+    ["FULL", "JOIN"], ["CROSS", "JOIN"], ["NATURAL", "JOIN"]
+  ];
+  function sqlLex(stmt) {
+    const s = String(stmt).replace(/;\s*$/, "");
     const out = [];
-    let depth = 0;
-    lines.forEach(function (rawLine) {
-      let line = rawLine.trim();
-      if (!line) return;
-      let isCont = false;
-      if (line.indexOf("__CONT__") === 0) { isCont = true; line = line.slice(8); }
-      if (line.charAt(0) === ")") depth = Math.max(0, depth - 1);
-      out.push("  ".repeat(depth + (isCont ? 2 : 0)) + line);
-      const open = (line.match(/\(/g) || []).length;
-      const close = (line.match(/\)/g) || []).length;
-      depth += open - close;
-      if (depth < 0) depth = 0;
-    });
+    let i = 0;
+    while (i < s.length) {
+      const c = s[i];
+      if (/\s/.test(c)) { i++; continue; }
+      if (c === "-" && s[i + 1] === "-") {
+        let j = s.indexOf("\n", i); if (j < 0) j = s.length;
+        out.push({ t: "cmt", v: s.slice(i, j).trim() }); i = j; continue;
+      }
+      if (c === "/" && s[i + 1] === "*") {
+        let j = s.indexOf("*/", i + 2); j = j < 0 ? s.length : j + 2;
+        out.push({ t: "cmt", v: s.slice(i, j) }); i = j; continue;
+      }
+      if (c === "'" || c === '"' || c === "`") {
+        const q = c; let j = i + 1;
+        while (j < s.length) {
+          if (s[j] === "\\") { j += 2; continue; }
+          if (s[j] === q) { if (s[j + 1] === q) { j += 2; continue; } j++; break; }
+          j++;
+        }
+        out.push({ t: "lit", v: s.slice(i, j) }); i = j; continue;
+      }
+      if (/[0-9]/.test(c)) {
+        let j = i + 1;
+        while (j < s.length && /[0-9.eE]/.test(s[j])) j++;
+        out.push({ t: "num", v: s.slice(i, j) }); i = j; continue;
+      }
+      if (/[A-Za-z_]/.test(c)) {
+        let j = i + 1;
+        while (j < s.length && /[A-Za-z0-9_$]/.test(s[j])) j++;
+        const v = s.slice(i, j);
+        out.push({ t: "word", v: v, up: v.toUpperCase() }); i = j; continue;
+      }
+      const two = s.slice(i, i + 2);
+      if (["<=", ">=", "<>", "!=", "||", "&&", "::", ":=", "<<", ">>"].indexOf(two) >= 0) {
+        out.push({ t: "op", v: two }); i += 2; continue;
+      }
+      out.push({ t: "sym", v: c }); i++;
+    }
+    return out;
+  }
+  function sqlJoinTokens(ts) {
+    let out = "";
+    for (let i = 0; i < ts.length; i++) {
+      const t = ts[i], p = ts[i - 1];
+      let sep = " ";
+      if (!p) sep = "";
+      else if (t.v === "," || t.v === ")" || t.v === "." || t.v === ";") sep = "";
+      else if (p.v === "(" || p.v === ".") sep = "";
+      else if (t.v === "(") sep = t.sp ? " " : ((p.t === "word" && !SQL_PAREN_SPACE[p.up]) ? "" : " ");
+      else if (t.v === "*" && (p.v === "," || p.v === "(" || p.up === "SELECT" || p.up === "ALL" || p.up === "DISTINCT")) sep = "";
+      else if (p.v === "*" && (t.v === ")" || t.v === ",")) sep = "";
+      out += sep + t.v;
+    }
+    return out;
+  }
+  // 过长的行在顶层逗号处换行（逗号置行尾）
+  function sqlWrapLong(line, extraIndent) {
+    if (line.length <= 110) return [line];
+    const lead = (line.match(/^\s*/) || [""])[0];
+    const parts = [];
+    let depth = 0, quote = "", start = 0;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (quote) { if (c === quote && line[i - 1] !== "\\") quote = ""; continue; }
+      if (c === "'" || c === '"' || c === "`") { quote = c; continue; }
+      if (c === "(") depth++;
+      else if (c === ")") depth--;
+      else if (c === "," && depth === 0) { parts.push(line.slice(start, i + 1)); start = i + 1; }
+    }
+    parts.push(line.slice(start));
+    if (parts.length < 2) return [line];
+    const pad = lead + "    ".repeat(extraIndent || 1);
+    return parts.map(function (p, i) { return (i === 0 ? lead : pad) + p.trim(); });
+  }
+  function formatOne(stmt) {
+    const toks = sqlLex(stmt);
+    if (!toks.length) return "";
+    const lines = [];
+    let curToks = [], depth = 0, curIndent = 0, clause = "";
+    const parenBroke = [];      // 某层括号内发生过子句换行 -> 闭合括号另起一行
+    const IND = "    ";
+    function flush() {
+      if (!curToks.length) return;
+      lines.push(IND.repeat(curIndent) + sqlJoinTokens(curToks));
+      curToks = [];
+    }
+    function startLine(indent) { flush(); curIndent = Math.max(0, indent); }
+    function markBreak() { if (depth > 0) parenBroke[depth - 1] = true; }
+    function matchMulti(i) {
+      const t = toks[i];
+      if (t.t !== "word") return null;
+      for (let k = 0; k < SQL_MULTI_KW.length; k++) {
+        const seq = SQL_MULTI_KW[k];
+        if (t.up === seq[0] && toks[i + 1] && toks[i + 1].t === "word" && toks[i + 1].up === seq[1]) {
+          return { len: 2, name: seq[0] + " " + seq[1] };
+        }
+      }
+      return null;
+    }
+    for (let i = 0; i < toks.length; i++) {
+      const t = toks[i];
+      if (t.t === "word") {
+        if (SQL_KW[t.up] || SQL_TYPE_KW[t.up]) t.v = t.up;
+        if (!SQL_KW[t.up] && !SQL_TYPE_KW[t.up] && toks[i + 1] && toks[i + 1].t === "word" && toks[i + 1].up === "BY" && (t.up === "GROUP" || t.up === "ORDER")) t.v = t.up;
+      }
+      const kw = t.t === "word" && SQL_KW[t.up] ? t.up : "";
+      if (t.t === "cmt") {
+        if (t.v.indexOf("--") === 0) { flush(); lines.push(IND.repeat(depth) + t.v); }
+        else curToks.push(t);
+        continue;
+      }
+      const multi = kw ? matchMulti(i) : null;
+      if (multi) {
+        startLine(depth); markBreak();
+        clause = multi.name;
+        curToks.push({ v: multi.name.split(" ")[0] }, { v: multi.name.split(" ")[1] });
+        i++; continue;
+      }
+      const isClause = kw && (kw === "SELECT" || kw === "FROM" || kw === "WHERE" || kw === "HAVING" ||
+        kw === "LIMIT" || kw === "OFFSET" || kw === "VALUES" || kw === "UPDATE" || kw === "SET" ||
+        kw === "UNION" || kw === "INTERSECT" || kw === "EXCEPT" || kw === "WITH" || kw === "CREATE" ||
+        kw === "ALTER" || kw === "DROP" || kw === "TRUNCATE");
+      if (isClause) { startLine(depth); markBreak(); clause = kw; }
+      // 顶层 AND / OR 换行并缩进
+      if ((kw === "AND" || kw === "OR") && (clause === "WHERE" || clause === "HAVING" || clause === "ON")) {
+        startLine(depth > 0 ? depth : 1); markBreak(); curToks.push(t); continue;
+      }
+      if (t.v === "(") {
+        // INSERT INTO tbl (...) 的括号前留空格；函数调用贴合
+        if (clause.indexOf("INSERT") === 0 && curToks.length && curToks[curToks.length - 1].t === "word") t.sp = true;
+        curToks.push(t); depth++; continue;
+      }
+      if (t.v === ")") {
+        const hadBreak = !!parenBroke[depth - 1];
+        depth = Math.max(0, depth - 1);
+        if (hadBreak && curToks.length) { startLine(depth); curToks = []; }
+        delete parenBroke[depth];
+        curToks.push(t); continue;
+      }
+      // VALUES 的每条记录换行
+      if (t.v === "," && clause === "VALUES" && depth === 0) {
+        curToks.push(t); startLine(depth + 1); curToks = []; continue;
+      }
+      curToks.push(t);
+    }
+    flush();
+    const out = [];
+    lines.forEach(function (l) { sqlWrapLong(l).forEach(function (x) { out.push(x); }); });
     return out.join("\n");
   }
   function showSQLOutput(text) {
