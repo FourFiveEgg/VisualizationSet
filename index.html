@@ -2455,6 +2455,7 @@
   // 从列表视图点「◎ 在下方逐级查看」进入子树时，这里记录该子树的真实路径，
   // 否则面板里点元素只能按标签从全局根盲猜，嵌套上下文会解析失败 / 指错元素。
   let navContextPath = [];
+  let navRenderedCtx;        // 上一次渲染面板用的上下文对象；换了上下文就不沿用列内滚动位置
   let rootSel = null;        // selected entry in 数组元素 column
   let activePath = [];       // full path from root: [rootSel, ...deeper]
   let leafSel = null;        // currently selected leaf field (final value) within the active container; stays on same 字段 column
@@ -2633,6 +2634,13 @@
       updateNavButtons();
       return;
     }
+    // 每列都是独立滚动容器，重建后 scrollTop 会归零 —— 数组列有几百项时，
+    // 选中 [520] 的字段后第一列会退回从 [0] 开始，父级元素直接跑出视野。
+    // 先把各列当前滚动位置记下来，重建后原样还原（换了面板上下文则不沿用，避免张冠李戴）。
+    const sameCtx = (navRenderedCtx === navContext);
+    const prevColScroll = sameCtx ? Array.prototype.map.call(
+      selCols.querySelectorAll(".sel-col-scroll"), function (sc) { return sc.scrollTop; }) : [];
+    navRenderedCtx = navContext;
     selCols.innerHTML = "";
     // 第 k 列的点击：容器 -> 截断到该列并进入下一级；叶子 -> 截断到该列并选中该叶子
     function clickEnt(k, ent) {
@@ -2673,8 +2681,30 @@
     activePath.forEach(function (p, i) {
       addCol(p.label, p.value, (i + 1 < activePath.length ? activePath[i + 1].label : (leafSel ? leafSel.label : null)), i + 1);
     });
-    // 新下钻的一级始终滚入视野
-    requestAnimationFrame(function () { selCols.scrollLeft = selCols.scrollWidth; });
+    // 列内滚动还原：先把上一轮各列的位置放回去；选中项若仍不在可视区，再把它滚到列中间。
+    // 这样在最后一级选字段时，第一列会继续显示父级元素所在的那一段，而不是退回从 [0] 开始 →
+    // 从编辑器 / 画布联动选中深层元素（面板被整体重建）时也能定位到父级。
+    Array.prototype.forEach.call(selCols.querySelectorAll(".sel-col-scroll"), function (sc, i) {
+      if (prevColScroll[i] != null) sc.scrollTop = prevColScroll[i];
+      const sel = sc.querySelector(".nav-item.sel");
+      if (!sel || sc.clientHeight <= 0) return;
+      const cr = sc.getBoundingClientRect(), sr = sel.getBoundingClientRect();
+      const selTop = sr.top - cr.top + sc.scrollTop;          // 选中项在滚动内容中的纵坐标
+      const visTop = sc.scrollTop, visBot = visTop + sc.clientHeight;
+      if (selTop < visTop + 1 || selTop + sr.height > visBot - 1) {
+        sc.scrollTop = Math.max(0, selTop - (sc.clientHeight - sr.height) / 2);
+      }
+    });
+    // 新下钻的一级滚入视野：只在目标列超出左右边界时横向滚动，避免把第一列挤出视野
+    requestAnimationFrame(function () {
+      const cols = selCols.querySelectorAll(".sel-col");
+      if (!cols.length) return;
+      const last = cols[cols.length - 1];
+      const cr = selCols.getBoundingClientRect(), lr = last.getBoundingClientRect();
+      const overRight = lr.right - cr.right, overLeft = cr.left - lr.left;
+      if (overRight > 0) selCols.scrollLeft += overRight + 8;
+      else if (overLeft > 0) selCols.scrollLeft = Math.max(0, selCols.scrollLeft - overLeft - 8);
+    });
     // 最终值列：始终显示当前选中（叶子优先，其次最深层容器，最后是根）
     const av = activeValue();
     showValueInPanel(leafSel ? leafSel.value : (av !== undefined ? av : navContext));
