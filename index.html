@@ -1582,7 +1582,7 @@
           s += '<text class="gnode-page-btn" x="' + (x + 2 + navW / 2) + '" y="' + ty + '" text-anchor="middle">‹</text>';
           s += '<rect class="gpage-hit" data-nav="prev" data-id="' + esc(n.id) + '" x="' + (x + 2) + '" y="' + py + '" width="' + navW + '" height="' + T_ROW_H + '"/>';
         }
-        if (pg.page < pg.pages - 1 || showGrow) {
+        if (pg.page < pg.pages - 1) {
           const nx = nextAnchorX - navW;
           s += '<text class="gnode-page-btn" x="' + (nx + navW / 2) + '" y="' + ty + '" text-anchor="middle">›</text>';
           s += '<rect class="gpage-hit" data-nav="next" data-id="' + esc(n.id) + '" x="' + nx + '" y="' + py + '" width="' + navW + '" height="' + T_ROW_H + '"/>';
