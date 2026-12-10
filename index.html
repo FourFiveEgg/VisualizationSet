@@ -531,7 +531,8 @@
   body:not(.mode-sql) .sql-only { display: none !important; }
   body.mode-sql .pane-head .sql-toolbar { display: flex; }
   body:not(.mode-sql) .pane-head .sql-toolbar { display: none; }
-  body.mode-sql .output, body.mode-sql .graph-view, body.mode-sql .sel-panel { display: none !important; }
+  /* SQL 模式没有关系图：画布、缩略图导航、当前元素面板都不适用，一并压掉 */
+  body.mode-sql .output, body.mode-sql .graph-view, body.mode-sql .sel-panel, body.mode-sql .map-win { display: none !important; }
   body.mode-sql .sql-output { display: flex; }
   body:not(.mode-sql) .sql-output { display: none; }
 
@@ -3974,6 +3975,10 @@
     });
     // SQL 模式下输入框取消语法高亮（纯文本），格式化结果仍由 sqlViewer 保留 mysql 高亮
     editor.setOption("mode", mode === "json" ? { name: "javascript", json: true } : null);
+    // SQL 模式左侧输入按视图宽度自动换行（长 SQL 不必横向拖动）；回到 JSON 时恢复不换行，
+    // 保持 JSON 代码块的行号 / 折叠 / 路径高亮与原来一致。
+    editor.setOption("lineWrapping", mode === "sql");
+    editor.refresh();
     if (mode === "json") {
       doProcess();
     } else {
