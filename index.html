@@ -62,6 +62,14 @@
     overflow: hidden;
   }
 
+  /* 键盘焦点环：统一 2px 强调色（对白底 5.73:1，高于非文本 3:1 要求）；
+     鼠标/触控点击不显示，文本输入与下拉框例外（聚焦期间始终可见） */
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  :focus:not(:focus-visible) { outline: none; }
+  /* 被 overflow:hidden / 滚动容器包裹的控件：焦点环内收，避免被裁掉 */
+  .seg-btn:focus-visible { outline-offset: -3px; }
+  .nav-item:focus-visible { outline-offset: -2px; }
+
   header {
     display: flex; align-items: center; gap: 10px;
     padding: 5px 16px; background: var(--panel);
@@ -117,7 +125,13 @@
     cursor: pointer;
   }
   .cmd-select:hover { border-color: var(--accent); }
-  .cmd-select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(31,95,214,.12); }
+  .cmd-select:focus,
+  .search-box input:focus,
+  .sql-toolbar select:focus,
+  .form-row input[type=text]:focus {
+    outline: 2px solid var(--accent); outline-offset: 1px;
+    border-color: var(--accent);
+  }
 
   /* merged toolbar: 结构视图 + 模式 + 转义/导航 + 缩放 + 搜索 全部在一行 */
   .tool-spacer { margin-left: auto; }
@@ -230,7 +244,6 @@
     font: inherit; font-size: 12.5px; padding: 5px 10px; width: 150px; min-width: 0; flex: 0 1 150px;
     border: 1px solid var(--border); border-radius: 7px; background: #fff; color: var(--text);
   }
-  .search-box input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(31,95,214,.12); }
   .search-count { font-size: 11px; color: var(--muted); min-width: 46px; text-align: right; }
   .search-hit { background: #fff2a8 !important; border-radius: 3px; box-shadow: 0 0 0 1px #f0d35a; }
   /* 全文搜索：左侧编辑器里所有命中（黄）/ 当前命中（橙），与浏览器 Ctrl+F 观感一致 */
@@ -488,7 +501,6 @@
   .form-row label { display: block; font-size: 12.5px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
   .form-row label .opt { font-weight: 400; color: var(--muted); margin-left: 4px; }
   .form-row input[type=text] { width: 100%; box-sizing: border-box; font: inherit; font-size: 13px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 7px; color: var(--text); }
-  .form-row input[type=text]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(31,95,214,.12); }
   .sort-target-info { margin-top: 7px; font-size: 12px; color: #1a7f37; }
   .sort-target-info.bad { color: var(--error-text); }
   .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
